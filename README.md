@@ -47,7 +47,7 @@ curl -s http://127.0.0.1:8084/signal
 # {"tuners":[{"name":"GV-M2TV","locked":true,"cn":19.4,"updatedAt":1797458487761}]}
 ```
 
-- `cn` は dB。読めないときは `null` で、理由が `error` に入る
+- `cn` は dB。ロックしていないときは `null`。読むのに失敗したときも `null` で、理由が `error` に入る
 - `updatedAt` は読んだ時刻（Unix 時間のミリ秒）。値は 1 秒キャッシュする
 
 ## 開発
