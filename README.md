@@ -1,0 +1,62 @@
+# tuner-signal
+
+チューナーの C/N を読んで HTTP の JSON で返す小さなサーバー。Linux で動く。
+Mirakurun は C/N を返さず、読み方はチューナー（ドライバー）ごとに違うので、その違いをここで吸収する。
+いまは [MB8AC031-Driver のフォーク](https://github.com/pithos-day/MB8AC031-Driver)で動く GV-M2TV だけに対応する。
+
+## インストール
+
+必要なもの: Docker。Docker を使わないときは Go 1.27 以上と、PATH の通った場所の `mb8cfw-ctl`。
+
+USB のチューナーを読むので、コンテナに `/dev/bus/usb` を渡す。
+
+```sh
+docker build -t tuner-signal https://github.com/pithos-day/tuner-signal.git#v0.1.0
+docker run -d --name tuner-signal -p 8084:8084 \
+  -v /dev/bus/usb:/dev/bus/usb --device-cgroup-rule 'c 189:* rmw' \
+  -e TUNER_SIGNAL_LISTEN=:8084 -e TUNER_SIGNAL_TUNERS=GV-M2TV=mb8:m2tv tuner-signal
+```
+
+Docker を使わないとき:
+
+```sh
+go install github.com/pithos-day/tuner-signal@v0.1.0
+```
+
+## 使い方
+
+```sh
+TUNER_SIGNAL_TUNERS=<名前>=<種類>:<引数>[,...] tuner-signal
+```
+
+- 名前は Mirakurun の `/api/tuners` の `name` と同じにしておくと、読む側で突き合わせられる
+
+- `TUNER_SIGNAL_TUNERS`: 読むチューナー。種類は `mb8` だけで、引数は `mb8cfw-ctl signal --dev` に渡すデバイスの名前（例 `GV-M2TV=mb8:m2tv`）
+- `TUNER_SIGNAL_LISTEN`: 待ち受けるアドレス（既定 `127.0.0.1:8084`）
+- `MB8CFW_CTL`: `mb8cfw-ctl` のパス（既定 `mb8cfw-ctl`）
+
+| 経路 | 返すもの |
+| --- | --- |
+| `GET /signal` | チューナーごとの C/N |
+| `GET /healthz` | 204 |
+
+例:
+
+```sh
+curl -s http://127.0.0.1:8084/signal
+# {"tuners":[{"name":"GV-M2TV","locked":true,"cn":19.4,"updatedAt":1797458487761}]}
+```
+
+- `cn` は dB。読めないときは `null` で、理由が `error` に入る
+- `updatedAt` は読んだ時刻（Unix 時間のミリ秒）。値は 1 秒キャッシュする
+
+## 開発
+
+```sh
+go vet ./...
+go test ./...
+```
+
+## ライセンス
+
+MIT
