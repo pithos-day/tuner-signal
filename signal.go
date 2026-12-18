@@ -91,7 +91,7 @@ func parseMB8(out string) (bool, *float64, error) {
 }
 
 // parseTuners は TUNER_SIGNAL_TUNERS を読む。"名前=種類:引数" をカンマで区切る。
-// 例: "GV-M2TV=mb8:m2tv"
+// 例: "GV-M2TV=mb8:m2tv,PX-T1=file:/run/tuner-signal/PX-T1"
 func parseTuners(spec, mb8Command string) ([]*tuner, error) {
 	var tuners []*tuner
 	for item := range strings.SplitSeq(spec, ",") {
@@ -108,8 +108,10 @@ func parseTuners(spec, mb8Command string) ([]*tuner, error) {
 		switch kind {
 		case "mb8":
 			r = mb8Reader{command: mb8Command, dev: arg}
+		case "file":
+			r = fileReader{path: arg, now: time.Now}
 		default:
-			return nil, fmt.Errorf("対応していないチューナーの種類です（mb8 だけ）: %q", kind)
+			return nil, fmt.Errorf("対応していないチューナーの種類です（mb8 か file）: %q", kind)
 		}
 		tuners = append(tuners, &tuner{name: strings.TrimSpace(name), reader: r})
 	}

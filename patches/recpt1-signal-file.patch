@@ -1,0 +1,195 @@
+diff --git a/recpt1/recpt1.c b/recpt1/recpt1.c
+index 0cbbf3b..6eac817 100644
+--- a/recpt1/recpt1.c
++++ b/recpt1/recpt1.c
+@@ -1,5 +1,6 @@
+ /* -*- tab-width: 4; indent-tabs-mode: nil -*- */
+ #include <stdio.h>
++#include <stdint.h>
+ #include <fcntl.h>
+ #include <sys/types.h>
+ #include <sys/stat.h>
+@@ -42,6 +43,61 @@
+ /* ipc message size */
+ #define MSGSZ     255
+ 
++/* px4_drv (v0.7 以降) のロックの状態。ほかのドライバでは失敗するので、そのときは書かない */
++#ifndef PTX_GET_LOCK_STATUS
++#define PTX_GET_LOCK_STATUS _IOR(0x8d, 0x0c, uint32_t)
++#endif
++
++/*
++ * --signal-file: 受信している間、C/N とロックの状態を 1 秒おきにファイルへ書く。
++ * チューナーのデバイスは 1 つのプロセスしか開けないので、受信中の値をほかのプロセスへ渡すのに使う。
++ * 中身は 1 行で "locked=1 cn=21.40"（読めなかった項目は書かない）。新しさはファイルの更新時刻で分かる
++ */
++static char *signal_file = NULL;
++static volatile boolean signal_file_stop = FALSE;
++
++static void
++write_signal_file(thread_data *tdata)
++{
++    char tmp[4096];
++    char line[64];
++    int len = 0;
++    uint32_t status = 0;
++    double cnr = 0;
++    FILE *f;
++
++    if(ioctl(tdata->tfd, PTX_GET_LOCK_STATUS, &status) == 0)
++        len += snprintf(line + len, sizeof(line) - len, "locked=%d ", status ? 1 : 0);
++    if(read_cn(tdata->tfd, tdata->table->type, &cnr))
++        len += snprintf(line + len, sizeof(line) - len, "cn=%.2f", cnr);
++    line[len] = '\0';
++
++    /* 読む側が書きかけを見ないように、別の名前で書いてから置き換える */
++    if(snprintf(tmp, sizeof(tmp), "%s.tmp", signal_file) >= (int)sizeof(tmp))
++        return;
++    f = fopen(tmp, "w");
++    if(!f)
++        return;
++    fprintf(f, "%s\n", line);
++    if(fclose(f) != 0 || rename(tmp, signal_file) != 0)
++        unlink(tmp);
++}
++
++static void *
++signal_file_func(void *p)
++{
++    thread_data *tdata = (thread_data *)p;
++    struct timespec ts = { 0, 100 * 1000 * 1000 };
++    int i;
++
++    while(!signal_file_stop) {
++        write_signal_file(tdata);
++        for(i = 0; i < 10 && !signal_file_stop; i++)
++            nanosleep(&ts, NULL);
++    }
++    return NULL;
++}
++
+ /* globals */
+ extern boolean f_exit;
+ 
+@@ -528,6 +584,7 @@ show_options(void)
+     fprintf(stderr, "  --port portnumber: Port number to connect\n");
+     fprintf(stderr, "--http portnumber:   Turn on http broadcasting (run as a daemon)\n");
+     fprintf(stderr, "--device devicefile: Specify devicefile to use\n");
++    fprintf(stderr, "--signal-file path:  Write lock status and C/N to the file every second while recording\n");
+     fprintf(stderr, "--lnb voltage:       Specify LNB voltage (0, 11, 15)\n");
+     fprintf(stderr, "--sid SID1,SID2,...: Specify SID number in CSV format (101,102,...)\n");
+     fprintf(stderr, "--help:              Show this help\n");
+@@ -614,6 +671,8 @@ main(int argc, char **argv)
+     pthread_t signal_thread;
+     pthread_t reader_thread;
+     pthread_t ipc_thread;
++    pthread_t signal_file_thread;
++    boolean signal_file_started = FALSE;
+     QUEUE_T *p_queue = create_queue(MAX_QUEUE);
+     BUFSZ   *bufptr;
+     decoder *decoder = NULL;
+@@ -649,6 +708,7 @@ main(int argc, char **argv)
+         { "version",   0, NULL, 'v'},
+         { "list",      0, NULL, 'l'},
+         { "sid",       1, NULL, 'i'},
++        { "signal-file", 1, NULL, 'S'},
+         {0, 0, NULL, 0} /* terminate */
+     };
+ 
+@@ -670,7 +730,7 @@ main(int argc, char **argv)
+     unsigned int len;
+     char *channel = NULL;
+ 
+-    while((result = getopt_long(argc, argv, "br:smn:ua:H:p:d:hvli:",
++    while((result = getopt_long(argc, argv, "br:smn:ua:H:p:d:hvli:S:",
+                                 long_options, &option_index)) != -1) {
+         switch(result) {
+         case 'b':
+@@ -747,6 +807,9 @@ main(int argc, char **argv)
+             device = optarg;
+             fprintf(stderr, "using device: %s\n", device);
+             break;
++        case 'S':
++            signal_file = optarg;
++            break;
+         case 'i':
+             use_splitter = TRUE;
+             sid_list = optarg;
+@@ -987,6 +1050,12 @@ main(int argc, char **argv)
+ 
+         fprintf(stderr, "\nRecording...\n");
+ 
++        if(signal_file) {
++            signal_file_stop = FALSE;
++            signal_file_started =
++                pthread_create(&signal_file_thread, NULL, signal_file_func, &tdata) == 0;
++        }
++
+         time(&tdata.start_time);
+ 
+         /* read from tuner */
+@@ -1047,6 +1116,14 @@ main(int argc, char **argv)
+         pthread_join(signal_thread, NULL);
+         pthread_join(ipc_thread, NULL);
+ 
++        /* チューナーを閉じる前に止め、受信していない間の値を残さない */
++        if(signal_file_started) {
++            signal_file_stop = TRUE;
++            pthread_join(signal_file_thread, NULL);
++            signal_file_started = FALSE;
++            unlink(signal_file);
++        }
++
+         /* close tuner */
+         if(close_tuner(&tdata) != 0)
+             return 1;
+diff --git a/recpt1/recpt1core.c b/recpt1/recpt1core.c
+index edd124b..f599e2e 100644
+--- a/recpt1/recpt1core.c
++++ b/recpt1/recpt1core.c
+@@ -175,6 +175,33 @@ calc_cn(int fd, int type, boolean use_bell)
+     }
+ }
+ 
++/* C/N (dB) を表示せずに読む。読めない、または値にならないときは FALSE */
++boolean
++read_cn(int fd, int type, double *cnr)
++{
++    int     rc = 0;
++    double  P;
++    double  CNR;
++
++    if(ioctl(fd, GET_SIGNAL_STRENGTH, &rc) < 0 || rc <= 0)
++        return FALSE;
++
++    if(type == CHTYPE_GROUND) {
++        P = log10(5505024/(double)rc) * 10;
++        CNR = (0.000024 * P * P * P * P) - (0.0016 * P * P * P) +
++                    (0.0398 * P * P) + (0.5491 * P)+3.0965;
++    }
++    else {
++        CNR = getsignal_isdb_s(rc);
++    }
++
++    if(!isfinite(CNR))
++        return FALSE;
++
++    *cnr = CNR;
++    return TRUE;
++}
++
+ void
+ show_channels(void)
+ {
+diff --git a/recpt1/recpt1core.h b/recpt1/recpt1core.h
+index d3f2006..6c09eb3 100644
+--- a/recpt1/recpt1core.h
++++ b/recpt1/recpt1core.h
+@@ -89,6 +89,7 @@ int close_tuner(thread_data *tdata);
+ void show_channels(void);
+ ISDB_T_FREQ_CONV_TABLE *searchrecoff(char *channel);
+ void calc_cn(int fd, int type, boolean use_bell);
++boolean read_cn(int fd, int type, double *cnr);
+ int parse_time(char *rectimestr, int *recsec);
+ void do_bell(int bell);
+ 

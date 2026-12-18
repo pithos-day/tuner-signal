@@ -27,6 +27,10 @@ func TestParseTuners(t *testing.T) {
 	if err != nil || len(ts) != 1 || ts[0].name != "GV-M2TV" || ts[0].reader.(mb8Reader).dev != "m2tv" {
 		t.Fatalf("%v %v", ts, err)
 	}
+	ts, err = parseTuners("GV-M2TV=mb8:m2tv,PX-T1=file:/run/tuner-signal/PX-T1", "ctl")
+	if err != nil || len(ts) != 2 || ts[1].name != "PX-T1" || ts[1].reader.(fileReader).path != "/run/tuner-signal/PX-T1" {
+		t.Fatalf("%v %v", ts, err)
+	}
 	for _, bad := range []string{"", "GV-M2TV", "GV-M2TV=m2tv", "GV-M2TV=dvb:/dev/dvb/adapter0/frontend0", "=mb8:m2tv"} {
 		if _, err := parseTuners(bad, "ctl"); err == nil {
 			t.Errorf("%q はエラーのはず", bad)
